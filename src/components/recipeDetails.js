@@ -1,354 +1,232 @@
-import React, {useState, useEffect} from 'react';
-import parse from 'html-react-parser';
-import { useNavigate, useParams } from 'react-router-dom';
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faChartPie, faClock } from "@fortawesome/free-solid-svg-icons";
-import {Link} from 'react-router-dom';
-import {Helmet} from 'react-helmet';
-import { API_CONFIG } from '../config';
-import LikeButton from './LikeButton';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'react-toastify';
+import { useAuth } from '../context/AuthContext';
+import { resultsPath, useFridge } from '../context/FridgeContext';
+import { api } from '../utils/api';
+import { scaleAmount } from '../utils/amounts';
+import { hasIngredient, ingredientKey, isPantry } from '../utils/ingredients';
+import { fetchWebRecipe, fixLineBreaks, greekName, isHouseRecipe, splitTitle, totalMinutes } from '../utils/recipes';
 import analytics from '../utils/analytics';
+import SEO from './SEO';
+import LikeButton from './LikeButton';
+import RecipeCard from './RecipeCard';
+import { Avatar, GreekKey, Loading, Notice, Photo } from './common';
+
+const fromHouse = (recipe) => ({
+  ...recipe,
+  id: recipe._id,
+  isHouse: true,
+  description: fixLineBreaks(recipe.description),
+  author: recipe.submittedBy,
+  steps: recipe.instructions.map(({ description }) => fixLineBreaks(description)),
+});
+
+// Spoonacular's own summaries are filler ("this dish is very bad"), so they are left out.
+const fromWeb = (recipe) => ({
+  ...recipe,
+  isHouse: false,
+  description: '',
+  ingredients: (recipe.extendedIngredients || []).map(({ original }) => ({ amount: '', name: original })),
+  steps: (recipe.analyzedInstructions || []).flatMap(({ steps }) => steps.map(({ step }) => step)),
+});
+
+const recipeSchema = (recipe) => ({
+  '@context': 'https://schema.org',
+  '@type': 'Recipe',
+  name: recipe.title,
+  description: recipe.description || `Learn how to make ${recipe.title}.`,
+  image: recipe.image || undefined,
+  author: recipe.isHouse
+    ? { '@type': 'Person', name: recipe.author?.username || 'Community member' }
+    : { '@type': 'Organization', name: recipe.sourceName || 'Spoonacular' },
+  datePublished: recipe.createdAt,
+  prepTime: recipe.prepTime ? `PT${recipe.prepTime}M` : undefined,
+  cookTime: recipe.cookTime ? `PT${recipe.cookTime}M` : undefined,
+  totalTime: totalMinutes(recipe) ? `PT${totalMinutes(recipe)}M` : undefined,
+  recipeYield: recipe.servings ? `${recipe.servings} servings` : undefined,
+  recipeCuisine: 'Greek',
+  recipeIngredient: recipe.ingredients.map(({ amount, name }) => `${amount} ${name}`.trim()),
+  recipeInstructions: recipe.steps.map((text, i) => ({ '@type': 'HowToStep', position: i + 1, text })),
+});
+
+function Ingredient({ ingredient, factor, checked, onChange }) {
+  // House recipes keep the amount apart; web recipes have it in the text.
+  const whole = ingredientKey(ingredient.name) === 'eggs';
+  const amount = scaleAmount(ingredient.amount, factor, whole);
+  const measured = /[\d¼½¾⅓⅔⅛]/.test(amount);
+  return (
+    <label className="check">
+      <input type="checkbox" checked={checked} onChange={onChange} />
+      <span>
+        {measured && <strong>{amount} </strong>}
+        {ingredient.amount ? ingredient.name : scaleAmount(ingredient.name, factor, whole)}
+        {ingredient.amount && !measured && `, ${amount.toLowerCase()}`}
+      </span>
+    </label>
+  );
+}
+
+function Step({ text }) {
+  // "Prepare the Marinade\nIn a large bowl…" has a heading on its first line.
+  const [first, ...rest] = text.split('\n');
+  return rest.length ? <div><h3>{first}</h3><p>{rest.join('\n')}</p></div> : <p>{text}</p>;
+}
 
 function RecipeDetails() {
-    const navigate = useNavigate();
-    const { id } = useParams();
-    const [recipe, setRecipe] = useState(null);
-    const [loading, setLoading] = useState(true);
-    const [ingredients, setIngredients] = useState([]);
-    const [instructions, setInstructions] = useState([]);
-    const [isFavorite, setIsFavorite] = useState(false);
-    const [isLoggedIn, setIsLoggedIn] = useState(false);
-    const [error, setError] = useState(null);
-    const page = new URLSearchParams(window.location.search).get('page') || 1;
-    const searchValue = localStorage.getItem('lastSearchValue') || '';
-    const fromFavorites = new URLSearchParams(window.location.search).get('from') === 'favorites';
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { user, favorites, toggleFavorite } = useAuth();
+  const { items } = useFridge();
+  const [recipe, setRecipe] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [servings, setServings] = useState(1);
+  const [ticked, setTicked] = useState({});
+  const [related, setRelated] = useState([]);
 
-    const checkIfFavorite = async () => {
-        try {
-            const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/favorites/check/${id}`, {
-                headers: {
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`
-                }
-            });
-            if (response.ok) {
-                const data = await response.json();
-                setIsFavorite(data.isFavorite);
-            }
-        } catch (error) {
-            console.error('Error checking favorite status:', error);
-        }
-    };
+  useEffect(() => {
+    let current = true;
+    setRecipe(null);
+    setFailed(false);
+    setRelated([]);
+    window.scrollTo(0, 0);
 
-    const toggleFavorite = async () => {
-        if (!isLoggedIn) {
-            navigate('/login');
-            return;
-        }
+    (isHouseRecipe(id) ? api(`/recipes/${id}`).then(fromHouse) : fetchWebRecipe(id).then(fromWeb))
+      .then((loaded) => {
+        if (!current) return;
+        setRecipe(loaded);
+        setServings(loaded.servings || 1);
+        setTicked(Object.fromEntries(loaded.ingredients.map(({ name }, i) =>
+          [i, !isPantry(name) && hasIngredient(items, ingredientKey(name))])));
+        analytics.trackRecipeView(loaded.title, loaded.id, loaded.isHouse);
+        analytics.trackPageView(`${loaded.title} | Zorbas' Kitchen`, window.location.href);
+      })
+      .catch((error) => {
+        console.error('Error loading recipe:', error);
+        if (current) setFailed(true);
+      });
 
-        try {
-            setError(null);
-            const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/favorites/${id}`, {
-                method: isFavorite ? 'DELETE' : 'POST',
-                headers: {
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`,
-                    'Content-Type': 'application/json'
-                },
-                body: isFavorite ? undefined : JSON.stringify({
-                    title: recipe.title,
-                    image: recipe.image
-                })
-            });
+    api('/recipes/approved')
+      .then((list) => current && setRelated(list.filter((other) => other._id !== id).slice(0, 3)))
+      .catch(() => {});
+    return () => { current = false; };
+    // The fridge only sets the starting ticks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
-            if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(errorData.message || 'Failed to update favorites');
-            }
-
-            setIsFavorite(!isFavorite);
-        } catch (error) {
-            console.error('Error toggling favorite:', error);
-            setError(error.message);
-        }
-    };
-
-    const callApi = async() => {
-        try {
-            setLoading(true);
-            
-            // First try to fetch from user recipes
-            const userRecipeResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/${id}`);
-            
-            if (userRecipeResponse.ok) {
-                // This is a user recipe
-                const userRecipe = await userRecipeResponse.json();
-                
-                // Transform user recipe to match API format
-                const transformedRecipe = {
-                    ...userRecipe,
-                    readyInMinutes: userRecipe.prepTime + userRecipe.cookTime,
-                    summary: userRecipe.description,
-                    extendedIngredients: userRecipe.ingredients.map((ingredient, index) => ({
-                        id: index,
-                        original: `${ingredient.amount} ${ingredient.name}`
-                    })),
-                    analyzedInstructions: [{
-                        steps: userRecipe.instructions.map((instruction, index) => ({
-                            number: instruction.step,
-                            step: instruction.description
-                        }))
-                    }],
-                    isUserRecipe: true,
-                    submittedBy: userRecipe.submittedBy?.username || 'User',
-                    submittedByUser: userRecipe.submittedBy
-                };
-                
-                setRecipe(transformedRecipe);
-                setIngredients(transformedRecipe.extendedIngredients);
-                setInstructions(transformedRecipe.analyzedInstructions[0].steps);
-            } else {
-                // This is an API recipe
-                const url = `${API_CONFIG.API_BASE_URL}/${id}/information?apiKey=${API_CONFIG.APP_KEY}`;
-                const response = await fetch(url);
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-                const data = await response.json();
-                
-                // Clean up summary HTML and add target="_blank" to all links
-                if (data.summary) {
-                    data.summary = data.summary.replace(/<a\s/g, '<a target="_blank" rel="noopener noreferrer" ');
-                }
-                
-                // Set recipe data
-                setRecipe(data);
-                
-                // Set ingredients
-                setIngredients(data.extendedIngredients || []);
-                
-                // Set instructions
-                if (data.analyzedInstructions && data.analyzedInstructions[0]) {
-                    setInstructions(data.analyzedInstructions[0].steps || []);
-                } else {
-                    setInstructions([{
-                        number: 1,
-                        step: "Instructions are not available for this recipe."
-                    }]);
-                }
-            }
-        } catch (error) {
-            console.error('Error fetching recipe details:', error);
-            setRecipe(null);
-            setIngredients([]);
-            setInstructions([{
-                number: 1,
-                step: "Failed to load recipe details. Please try again later."
-            }]);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    useEffect(() => {
-        const token = localStorage.getItem('token');
-        setIsLoggedIn(!!token);
-        if (token) {
-            checkIfFavorite();
-        }
-        callApi();
-        window.scrollTo(0, 0);
-    }, [id]);
-
-    // Track recipe view when recipe is loaded
-    useEffect(() => {
-        if (recipe && !loading) {
-            analytics.trackRecipeView(recipe.title, recipe.id || recipe._id, recipe.isUserRecipe);
-            
-            // Update page title in Google Analytics with specific recipe name
-            const specificPageTitle = `${recipe.title} | Zorbas' Kitchen`;
-            analytics.trackPageView(specificPageTitle, window.location.href);
-        }
-    }, [recipe, loading]);
-
-    if (loading) {
-        return <div className="lds-roller"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>;
-    }
-
-    if (!recipe) {
-        return (
-            <div className="container">
-                <div className="row">
-                    <div className="col-md-12 text-center">
-                        <h3>Recipe not found</h3>
-                        <button onClick={() => navigate(-1)} className="btn btn-menu">Back to Results</button>
-                    </div>
-                </div>
-            </div>
-        );
-    }
-
+  if (failed) {
     return (
-        <div className="recipe-details-wrapper">
-            <Helmet>
-                <title>{recipe.title} | Zorbas' Kitchen</title>
-                <meta name="description" content={`Learn how to make ${recipe.title}. Authentic Greek recipe with step-by-step instructions, ingredients, and cooking tips.`} />
-                <meta name="keywords" content={`${recipe.title}, Greek recipe, Mediterranean food, cooking instructions, ingredients`} />
-                
-                {/* Open Graph for Recipe */}
-                <meta property="og:title" content={`${recipe.title} | Zorbas' Kitchen`} />
-                <meta property="og:description" content={`Learn how to make ${recipe.title}. Authentic Greek recipe with step-by-step instructions.`} />
-                <meta property="og:type" content="article" />
-                <meta property="og:image" content={recipe.image || `${window.location.origin}/img/recipe-placeholder.jpg`} />
-                
-                {/* Twitter Card */}
-                <meta name="twitter:card" content="summary_large_image" />
-                <meta name="twitter:title" content={`${recipe.title} | Zorbas' Kitchen`} />
-                <meta name="twitter:description" content={`Learn how to make ${recipe.title}. Authentic Greek recipe.`} />
-                <meta name="twitter:image" content={recipe.image || `${window.location.origin}/img/recipe-placeholder.jpg`} />
-                
-                {/* Recipe Structured Data */}
-                <script type="application/ld+json">
-                {JSON.stringify({
-                  "@context": "https://schema.org",
-                  "@type": "Recipe",
-                  "name": recipe.title,
-                  "description": recipe.summary || recipe.description,
-                  "image": recipe.image || `${window.location.origin}/img/recipe-placeholder.jpg`,
-                  "author": {
-                    "@type": "Person",
-                    "name": recipe.isUserRecipe ? (recipe.submittedByUser?.username || "Community Member") : "Traditional Greek Recipe"
-                  },
-                  "datePublished": recipe.createdAt || new Date().toISOString(),
-                  "prepTime": recipe.prepTime ? `PT${recipe.prepTime}M` : undefined,
-                  "cookTime": recipe.cookTime ? `PT${recipe.cookTime}M` : undefined,
-                  "totalTime": recipe.readyInMinutes ? `PT${recipe.readyInMinutes}M` : undefined,
-                  "recipeYield": recipe.servings ? `${recipe.servings} servings` : undefined,
-                  "recipeCategory": "Greek Cuisine",
-                  "recipeCuisine": "Greek",
-                  "recipeIngredient": recipe.extendedIngredients?.map(ing => ing.original) || recipe.ingredients?.map(ing => `${ing.amount} ${ing.name}`) || [],
-                  "recipeInstructions": recipe.analyzedInstructions?.[0]?.steps?.map(step => ({
-                    "@type": "HowToStep",
-                    "position": step.number,
-                    "text": step.step
-                  })) || recipe.instructions?.map(inst => ({
-                    "@type": "HowToStep",
-                    "position": inst.step,
-                    "text": inst.description
-                  })) || [],
-                  "nutrition": {
-                    "@type": "NutritionInformation"
-                  }
-                })}
-                </script>
-            </Helmet>
-            <div className="container navigation-item">
-                <div className="row">
-                    <div className="col-md-12">
-                        <nav>
-                            <button 
-                                onClick={() => fromFavorites ? navigate('/profile') : navigate(`/results/${searchValue}?page=${page}`)} 
-                                className="btn btn-menu"
-                            >
-                                {fromFavorites ? 'Back to Favorites' : 'Back to Results'}
-                            </button>
-                            <Link to="/"><button className="btn btn-menu" href="#">Home</button></Link>
-                        </nav>
-                    </div>
-                </div>
-            </div>
-            <div className="container recipe-details">
-                <div className="row">
-                    <div className="col-md-12 intro-wrapper">
-                        <div className="recipe-header">
-                            <h3>{recipe.title}</h3>
-                            {recipe.isUserRecipe && (
-                                <div className="user-recipe-badge-details">
-                                    <span className="badge">User Recipe</span>
-                                    {recipe.submittedBy && (
-                                        <div className="submitted-by">
-                                            {recipe.submittedByUser?.profilePicture ? (
-                                                <img 
-                                                    src={recipe.submittedByUser.profilePicture} 
-                                                    alt={recipe.submittedBy} 
-                                                    className="submitter-profile-picture-details"
-                                                />
-                                            ) : (
-                                                <span className="submitter-icon-details">👤</span>
-                                            )}
-                                            <Link to={`/profile/${recipe.submittedBy}`} className="submitter-name-details">
-                                                by {recipe.submittedBy}
-                                            </Link>
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                        <p>
-                            <FontAwesomeIcon icon={faChartPie} /> Serving: {recipe.servings} | 
-                            <FontAwesomeIcon icon={faClock} /> Ready in {recipe.readyInMinutes} min.
-                            <div className="recipe-actions-details">
-                                <LikeButton 
-                                    recipeId={id} 
-                                    initialLikeCount={recipe.likeCount || 0}
-                                    recipeTitle={recipe.title}
-                                />
-                                {isLoggedIn && (
-                                    <>
-                                        <button 
-                                            onClick={toggleFavorite} 
-                                            className={`favorite-btn ${isFavorite ? 'favorited' : ''}`}
-                                        >
-                                            <span className="favorite-icon">
-                                                {isFavorite ? '⭐' : '☆'}
-                                            </span>
-                                            {isFavorite ? ' Remove from Favorites' : ' Add to Favorites'}
-                                        </button>
-                                        {error && <div className="error-message">{error}</div>}
-                                    </>
-                                )}
-                            </div>
-                        </p>
-                    </div>
-                </div>
-                <div className="row">
-                    <div className="col-md-6">
-                        <img className="img-fluid" src={recipe.image} alt={recipe.title}/>
-                    </div>
-                    <div className="col-md-6 text-center">
-                        <p>{parse(recipe.summary)}</p>
-                    </div>
-                </div>
-                <div className="row ingredients-row">
-                    <div className="col-md-12">
-                        <h4>Ingredients:</h4>
-                        <ul className="cook-list">
-                            {ingredients.map(ingredient => (
-                                <li key={ingredient.id}>
-                                    {ingredient.original}
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
-                </div>
-                <div className="row instructions-row">
-                    <div className="col-md-12">
-                        <h4>Instructions:</h4>
-                        <ul className="cook-list">
-                            {instructions.map(instruction => (
-                                <li key={instruction.number}>
-                                    {instruction.number}. {instruction.step}
-                                </li>
-                            ))}
-                        </ul>
-                        {recipe.sourceUrl && (
-                            <p className="source-credit">
-                                <small>Recipe source: <a href={recipe.sourceUrl} target="_blank" rel="noopener noreferrer">{recipe.sourceName}</a></small>
-                            </p>
-                        )}
-                    </div>
-                </div>
-            </div>
-        </div>
+      <div className="wrap section">
+        <Notice title="We can't find that recipe" to="/" action="Back to the kitchen">It may have been removed, or the link may be incomplete.</Notice>
+      </div>
     );
+  }
+  if (!recipe) return <div className="wrap section"><Loading>Getting the recipe…</Loading></div>;
+
+  const { name, subtitle } = splitTitle(recipe.title);
+  const greek = greekName(recipe.title);
+  const saved = favorites.some((favorite) => favorite.recipeId === String(id));
+  const canEdit = recipe.isHouse && user && (user.isAdmin || user.id === recipe.author?.id);
+  const factor = servings / (recipe.servings || 1);
+  const toGet = new Set(recipe.ingredients
+    .filter(({ name: item }, i) => !isPantry(item) && !ticked[i])
+    .map(({ name: item }) => ingredientKey(item))).size;
+
+  const handleSave = async () => {
+    if (!user) {
+      navigate('/login');
+      return;
+    }
+    try {
+      await toggleFavorite({ id, title: recipe.title, image: recipe.image });
+    } catch (error) {
+      toast.error(error.message);
+    }
+  };
+
+  return (
+    <article>
+      <SEO
+        title={recipe.title}
+        description={recipe.description.slice(0, 155) || `Learn how to make ${recipe.title}, with ingredients and step-by-step instructions.`}
+        image={recipe.image}
+        type="article"
+        structuredData={recipeSchema(recipe)}
+      />
+      <section className="recipe-top">
+        <div className="wrap recipe-top__row">
+          <div className="recipe-top__text">
+            <Link className="no-print" to={items.length ? resultsPath(items) : '/'}>{items.length ? 'Back to results' : 'Back to the kitchen'}</Link>
+            <h1>{name}</h1>
+            {greek && <p className="recipe-top__greek" lang="el">{greek}</p>}
+            {subtitle && <p className="recipe-top__subtitle">{subtitle}</p>}
+            {recipe.description && <p className="recipe-top__intro">{recipe.description}</p>}
+            <div className="actions no-print">
+              <button type="button" className="button" onClick={handleSave} aria-pressed={saved}>{saved ? 'Saved' : 'Save recipe'}</button>
+              <LikeButton recipeId={id} recipeTitle={recipe.title} />
+              <button type="button" className="button button--outline" onClick={() => window.print()}>Print</button>
+              {canEdit && <Link className="button button--outline" to={`/edit-recipe/${id}`}>Edit</Link>}
+            </div>
+          </div>
+          <Photo src={recipe.image} alt={name} />
+        </div>
+        <GreekKey />
+      </section>
+
+      <div className="wrap recipe-facts">
+        <span>Ready in {totalMinutes(recipe)} min</span>
+        <span>Serves {recipe.servings}</span>
+        {recipe.author?.username && (
+          <Link to={`/profile/${encodeURIComponent(recipe.author.username)}`}><Avatar user={recipe.author} size={36} />Recipe by {recipe.author.username}</Link>
+        )}
+        {recipe.sourceUrl && <a href={recipe.sourceUrl} target="_blank" rel="noopener noreferrer">Recipe from {recipe.sourceName || 'the original site'}</a>}
+      </div>
+
+      <div className="wrap recipe-body">
+        <section className="ingredients">
+          <div className="ingredients__head">
+            <h2>Ingredients</h2>
+            <div className="stepper">
+              <button type="button" onClick={() => setServings(Math.max(1, servings - 1))} aria-label="Fewer servings">−</button>
+              <span aria-live="polite">Serves {servings}</span>
+              <button type="button" onClick={() => setServings(Math.min(50, servings + 1))} aria-label="More servings">+</button>
+            </div>
+          </div>
+          <p className="muted no-print">Tick off what you have.</p>
+          {recipe.ingredients.map((ingredient, i) => (
+            <Ingredient
+              key={i}
+              ingredient={ingredient}
+              factor={factor}
+              checked={!!ticked[i]}
+              onChange={() => setTicked({ ...ticked, [i]: !ticked[i] })}
+            />
+          ))}
+          <p className="ingredients__left no-print" aria-live="polite">
+            {toGet ? `${toGet} ${toGet === 1 ? 'thing' : 'things'} left to get` : 'You have everything. Start cooking.'}
+          </p>
+        </section>
+
+        <section className="method">
+          <h2>Method</h2>
+          {recipe.steps.length > 0 ? (
+            <ol>{recipe.steps.map((text, i) => <li key={i}><Step text={text} /></li>)}</ol>
+          ) : (
+            <p>The steps are on the original site.</p>
+          )}
+        </section>
+      </div>
+
+      {related.length > 0 && (
+        <section className="more-recipes no-print">
+          <div className="wrap section">
+            <h2>More from the kitchen</h2>
+            <div className="card-grid">{related.map((other) => <RecipeCard key={other._id} recipe={other} />)}</div>
+          </div>
+        </section>
+      )}
+    </article>
+  );
 }
 
 export default RecipeDetails;

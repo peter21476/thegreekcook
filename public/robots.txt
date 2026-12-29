@@ -19,13 +19,3 @@ Crawl-delay: 1
 
 # Sitemap location
 Sitemap: https://zorbaskitchen.com/sitemap.xml
-
-# Additional user agents
-User-agent: Googlebot
-Allow: /
-
-User-agent: Bingbot
-Allow: /
-
-User-agent: Slurp
-Allow: /

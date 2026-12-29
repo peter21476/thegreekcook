@@ -1,390 +1,148 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
-import './Auth.scss';
-import { API_CONFIG } from '../../config';
-import { Helmet } from 'react-helmet';
-import ProfilePictureUpload from '../ProfilePictureUpload';
+import { useAuth } from '../../context/AuthContext';
+import { api } from '../../utils/api';
+import { splitTitle } from '../../utils/recipes';
+import SEO from '../SEO';
+import ImagePicker from '../common/ImagePicker';
+import { Avatar, Loading, Notice, Photo } from '../common';
 
-const Profile = () => {
-  const navigate = useNavigate();
-  const [user, setUser] = useState(null);
-  const [favorites, setFavorites] = useState([]);
-  const [submittedRecipes, setSubmittedRecipes] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [activeTab, setActiveTab] = useState('favorites'); // 'favorites' or 'submitted'
-  const [isEditingAbout, setIsEditingAbout] = useState(false);
-  const [aboutText, setAboutText] = useState('');
-  const [savingAbout, setSavingAbout] = useState(false);
+const STATUS = { approved: 'Published', pending: 'Waiting for approval', rejected: 'Not published' };
 
-  const fetchUserData = useCallback(async () => {
-    try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        navigate('/login');
-        return;
-      }
-
-      // Fetch user profile
-      const userResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/profile`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-
-      if (!userResponse.ok) {
-        throw new Error('Failed to fetch user profile');
-      }
-
-      const userData = await userResponse.json();
-      setUser(userData);
-      setAboutText(userData.about || '');
-
-      // Fetch favorites
-      const favoritesResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/favorites`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-
-      if (!favoritesResponse.ok) {
-        throw new Error('Failed to fetch favorites');
-      }
-
-      const favoritesData = await favoritesResponse.json();
-      setFavorites(favoritesData);
-
-      // Fetch submitted recipes
-      const recipesResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/my-recipes`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-
-      if (!recipesResponse.ok) {
-        throw new Error('Failed to fetch submitted recipes');
-      }
-
-      const recipesData = await recipesResponse.json();
-      setSubmittedRecipes(recipesData);
-    } catch (error) {
-      setError(error.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [navigate]);
-
-  useEffect(() => {
-    fetchUserData();
-  }, [fetchUserData]);
-
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    navigate('/login');
-  };
-
-  const removeFavorite = async (recipeId) => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/favorites/${recipeId}`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to remove from favorites');
-      }
-
-      // Remove from local state
-      setFavorites(favorites.filter(fav => fav.recipeId !== recipeId));
-      toast.success('Recipe removed from favorites');
-    } catch (error) {
-      toast.error('Error removing recipe from favorites');
-      console.error('Error removing favorite:', error);
-    }
-  };
-
-  const handleProfilePictureUpdate = async (imageUrl) => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/profile-picture`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ profilePicture: imageUrl })
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to update profile picture');
-      }
-
-      // Update local user state
-      setUser(prevUser => ({
-        ...prevUser,
-        profilePicture: imageUrl
-      }));
-
-      toast.success('Profile picture updated successfully!');
-    } catch (error) {
-      toast.error('Error updating profile picture');
-      console.error('Error updating profile picture:', error);
-    }
-  };
-
-  const handleAboutUpdate = async () => {
-    try {
-      setSavingAbout(true);
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/about`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ about: aboutText })
-      });
-
-      // Check if response is JSON
-      const contentType = response.headers.get('content-type');
-      if (!contentType || !contentType.includes('application/json')) {
-        // Handle non-JSON response (likely HTML error page)
-        const textResponse = await response.text();
-        console.error('Non-JSON response:', textResponse);
-        throw new Error('Server returned an invalid response. Please try again.');
-      }
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || 'Failed to update about description');
-      }
-
-      const data = await response.json();
-
-      // Update local user state
-      setUser(prevUser => ({
-        ...prevUser,
-        about: data.about
-      }));
-
-      setIsEditingAbout(false);
-      toast.success('About description updated successfully!');
-    } catch (error) {
-      toast.error(error.message);
-      console.error('Error updating about description:', error);
-    } finally {
-      setSavingAbout(false);
-    }
-  };
-
-  const handleCancelEdit = () => {
-    setAboutText(user?.about || '');
-    setIsEditingAbout(false);
-  };
-
-  if (loading) {
-    return (
-      <div className="profile-container">
-        <div className="loading">Loading profile...</div>
-      </div>
-    );
+function MyRecipes({ recipes }) {
+  if (!recipes) return <Loading>Loading your recipes…</Loading>;
+  if (recipes.length === 0) {
+    return <Notice title="You haven't shared a recipe yet" to="/submit-recipe" action="Submit a recipe">We check each one, then publish it under your name.</Notice>;
   }
-
-  if (error) {
+  return recipes.map((recipe) => {
+    const { name, subtitle } = splitTitle(recipe.title);
     return (
-      <div className="profile-container">
-        <div className="error-message">{error}</div>
-        <button onClick={() => navigate('/login')} className="auth-button">
-          Return to Login
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="profile-container">
-      <Helmet>
-        <title>Profile | Zorbas' Kitchen</title>
-        <meta name="description" content="Your profile and recipes" />
-      </Helmet>
-
-      <h2>Profile</h2>
-      {user && (
-        <div className="profile-info">
-          <div className="profile-section">
-            <h3>User Information</h3>
-            <div className="profile-picture-section">
-              <ProfilePictureUpload
-                onImageUpload={handleProfilePictureUpdate}
-                currentImage={user.profilePicture}
-                className="profile-picture-upload"
-              />
-            </div>
-            <p><strong>Username:</strong> {user.username}</p>
-            <p><strong>Email:</strong> {user.email}</p>
-            {user.isAdmin && (
-              <p className="admin-badge">Administrator</p>
-            )}
-          </div>
-
-          <div className="profile-section">
-            <h3>About Me</h3>
-            {isEditingAbout ? (
-              <div className="about-edit">
-                <textarea
-                  value={aboutText}
-                  onChange={(e) => setAboutText(e.target.value)}
-                  placeholder="Tell us about yourself, your cooking experience, favorite cuisines, or anything you'd like to share..."
-                  maxLength={500}
-                  rows={4}
-                  className="about-textarea"
-                />
-                <div className="about-edit-actions">
-                  <span className="char-count">{aboutText.length}/500</span>
-                  <div className="about-buttons">
-                    <button 
-                      onClick={handleCancelEdit} 
-                      className="btn btn-secondary"
-                      disabled={savingAbout}
-                    >
-                      Cancel
-                    </button>
-                    <button 
-                      onClick={handleAboutUpdate} 
-                      className="btn btn-primary"
-                      disabled={savingAbout}
-                    >
-                      {savingAbout ? 'Saving...' : 'Save'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="about-display">
-                {user.about ? (
-                  <p className="about-text">{user.about}</p>
-                ) : (
-                  <p className="about-placeholder">No description yet. Click edit to add one!</p>
-                )}
-                <button 
-                  onClick={() => setIsEditingAbout(true)} 
-                  className="btn btn-secondary edit-about-btn"
-                >
-                  Edit About
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="profile-actions">
-            <button onClick={() => navigate('/submit-recipe')} className="btn btn-primary">
-              Submit New Recipe
-            </button>
-            {user.isAdmin && (
-              <button onClick={() => navigate('/admin/recipes')} className="btn btn-secondary">
-                Manage Recipes
-              </button>
-            )}
-          </div>
-
-          <div className="profile-tabs">
-            <button
-              className={`tab-button ${activeTab === 'favorites' ? 'active' : ''}`}
-              onClick={() => setActiveTab('favorites')}
-            >
-              Favorite Recipes
-            </button>
-            <button
-              className={`tab-button ${activeTab === 'submitted' ? 'active' : ''}`}
-              onClick={() => setActiveTab('submitted')}
-            >
-              My Submitted Recipes
-            </button>
-          </div>
-
-          {activeTab === 'favorites' ? (
-            <div className="profile-section">
-              <h3>Favorite Recipes</h3>
-              {favorites.length === 0 ? (
-                <p>No favorite recipes yet</p>
-              ) : (
-                <div className="favorites-grid">
-                  {favorites.map((recipe) => (
-                    <div key={recipe.id} className="favorite-recipe">
-                      <button
-                        onClick={() => removeFavorite(recipe.recipeId)}
-                        className="remove-favorite-x"
-                        aria-label="Remove from favorites"
-                      >
-                        ×
-                      </button>
-                      <img src={recipe.image} alt={recipe.title} />
-                      <h4>{recipe.title}</h4>
-                      <button
-                        onClick={() => navigate(`/result-item/${recipe.recipeId}?from=favorites`)}
-                        className="view-recipe-btn"
-                      >
-                        View Recipe
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="profile-section">
-              <h3>My Submitted Recipes</h3>
-              {submittedRecipes.length === 0 ? (
-                <p>No submitted recipes yet</p>
-              ) : (
-                <div className="submitted-recipes-grid">
-                  {submittedRecipes.map((recipe) => (
-                    <div key={recipe._id} className="submitted-recipe">
-                      <img src={recipe.image} alt={recipe.title} />
-                      <div className="recipe-info">
-                        <h4>{recipe.title}</h4>
-                        <p className={`status ${recipe.status}`}>
-                          Status: {recipe.status.charAt(0).toUpperCase() + recipe.status.slice(1)}
-                        </p>
-                        {recipe.status === 'rejected' && recipe.rejectionReason && (
-                          <p className="rejection-reason">
-                            Reason: {recipe.rejectionReason}
-                          </p>
-                        )}
-                        <div className="recipe-actions">
-                          <button
-                            onClick={() => navigate(`/result-item/${recipe._id}?from=profile`)}
-                            className="btn btn-primary"
-                          >
-                            View Recipe
-                          </button>
-                          <button
-                            onClick={() => navigate(`/edit-recipe/${recipe._id}`)}
-                            className="btn btn-secondary"
-                          >
-                            Edit Recipe
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          <button onClick={handleLogout} className="logout-button">
-            Logout
-          </button>
+      <div className="recipe-row" key={recipe._id}>
+        <Photo src={recipe.image} />
+        <div>
+          <h2><Link to={`/result-item/${recipe._id}`}>{name}</Link></h2>
+          {subtitle && <p className="muted">{subtitle}</p>}
+          {recipe.status === 'rejected' && recipe.rejectionReason && <p>{recipe.rejectionReason}</p>}
         </div>
-      )}
+        <span className="recipe-row__status">{STATUS[recipe.status]}</span>
+        <Link className="button button--outline button--small" to={`/edit-recipe/${recipe._id}`} aria-label={`Edit ${name}`}>Edit</Link>
+      </div>
+    );
+  });
+}
+
+function Saved() {
+  const { favorites, toggleFavorite } = useAuth();
+  const remove = (favorite) =>
+    toggleFavorite({ id: favorite.recipeId }).catch((error) => toast.error(error.message));
+
+  if (favorites.length === 0) {
+    return <Notice title="Nothing saved yet" to="/" action="Find a recipe">Press the bookmark on any recipe to keep it here.</Notice>;
+  }
+  return (
+    <div className="card-grid">
+      {favorites.map((favorite) => (
+        <article className="recipe-card" key={favorite.recipeId}>
+          <Link to={`/result-item/${favorite.recipeId}`}><Photo src={favorite.image} /><h3>{splitTitle(favorite.title || 'Recipe').name}</h3></Link>
+          <button type="button" className="text-button" onClick={() => remove(favorite)}>Remove</button>
+        </article>
+      ))}
     </div>
   );
-};
+}
 
-export default Profile; 
+function Account() {
+  const navigate = useNavigate();
+  const { user, updateUser, logout } = useAuth();
+  const [about, setAbout] = useState(user.about || '');
+  const [busy, setBusy] = useState(false);
+
+  // The full profile can arrive after this tab opens.
+  useEffect(() => setAbout(user.about || ''), [user.about]);
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const data = await api('/user/about', { method: 'PUT', body: { about } });
+      updateUser({ about: data.about });
+      toast.success('Changes saved.');
+    } catch (error) {
+      toast.error(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePicture = async (url) => {
+    await api('/user/profile-picture', { method: 'PUT', body: { profilePicture: url } });
+    updateUser({ profilePicture: url });
+  };
+
+  return (
+    <div className="account">
+      <dl><dt>Username</dt><dd>{user.username}</dd><dt>Email</dt><dd>{user.email}</dd></dl>
+      <div className="account__picture"><Avatar user={user} size={72} /><ImagePicker endpoint="/upload/profile-picture" onUpload={handlePicture}>{user.profilePicture ? 'Change picture' : 'Add a picture'}</ImagePicker></div>
+      <form onSubmit={handleSubmit}>
+        <div className="field">
+          <label htmlFor="about">Introduction</label>
+          <textarea id="about" rows="4" maxLength={500} value={about} onChange={(event) => setAbout(event.target.value)} placeholder="What do you like to cook?" aria-describedby="about-hint" />
+          <p className="field__hint" id="about-hint">Shown on your public profile. {500 - about.length} characters left.</p>
+        </div>
+        <div className="actions">
+          <button type="submit" className="button" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+          <Link className="button button--outline" to="/forgot-password">Change password</Link>
+        </div>
+      </form>
+      <button type="button" className="text-button account__logout" onClick={() => { logout(); navigate('/'); }}>Log out</button>
+    </div>
+  );
+}
+
+function Profile() {
+  const { user, favorites } = useAuth();
+  const [recipes, setRecipes] = useState(null);
+  const [tab, setTab] = useState('mine');
+
+  useEffect(() => {
+    api('/recipes/my-recipes').then(setRecipes).catch((error) => {
+      setRecipes([]);
+      toast.error(error.message);
+    });
+  }, []);
+
+  const tabs = [
+    ['mine', recipes ? `My recipes (${recipes.length})` : 'My recipes'],
+    ['saved', `Saved (${favorites.length})`],
+    ['account', 'Account'],
+  ];
+
+  return (
+    <div className="wrap section section--compact">
+      <SEO title="My profile" noindex />
+      <header className="profile-head">
+        <Avatar user={user} size={128} />
+        <div>
+          <h1 className="page-title">{user.username}</h1>
+          {user.createdAt && <p className="muted">Cooking here since {new Date(user.createdAt).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</p>}
+          {user.about && <p>{user.about}</p>}
+        </div>
+        <div className="actions">
+          <button type="button" className="button button--outline" onClick={() => setTab('account')}>Edit profile</button>
+          <Link className="button" to="/submit-recipe">Submit a recipe</Link>
+        </div>
+      </header>
+      <div className="tabs">
+        {tabs.map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </div>
+      {tab === 'mine' && <MyRecipes recipes={recipes} />}
+      {tab === 'saved' && <Saved />}
+      {tab === 'account' && <Account />}
+    </div>
+  );
+}
+
+export default Profile;

@@ -1,240 +1,131 @@
-import React, {useState, useEffect} from 'react';
-import Recipe from './recipe';
-import Pagination from './pagination';
-import {Link, useNavigate, useParams} from 'react-router-dom';
-import {Helmet} from 'react-helmet';
-import ImagePlaceholder from '../img/recipe-placeholder.jpg';
-import { API_CONFIG } from '../config';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { resultsPath, useFridge } from '../context/FridgeContext';
+import { api } from '../utils/api';
+import { findRecipes } from '../utils/ingredients';
+import { searchWeb, totalMinutes } from '../utils/recipes';
 import analytics from '../utils/analytics';
+import SEO from './SEO';
+import RecipeCard from './RecipeCard';
+import FridgeInput from './common/FridgeInput';
+import { GreekKey, Loading, Notice } from './common';
 
-function RecipesResults() {
-    const navigate = useNavigate();
-    const { value } = useParams();
-    const page = new URLSearchParams(window.location.search).get('page') || 1;
+const TIMES = [[0, 'Any time'], [60, 'Up to 1 hour'], [30, 'Up to 30 min']];
 
-    const [recipes, setRecipes] = useState([]);
-    const [searchValue, setSearchValue] = useState('');
-    const [errorMessage, setErrorMessage] = useState('');
-    const [loading, setLoading] = useState(true);
-    const [currentPage, setCurrentPage] = useState(parseInt(page));
-    const [postsPerPage] = useState(9);
+const parse = (value = '') => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
 
-    // Get current posts
-    const indexOfLastPost = currentPage * postsPerPage;
-    const indexOfFirstPost = indexOfLastPost - postsPerPage;
-    const currentPosts = recipes.slice(indexOfFirstPost, indexOfLastPost);
+function Results() {
+  const navigate = useNavigate();
+  const { value = '' } = useParams();
+  const { items, replace } = useFridge();
+  const [recipes, setRecipes] = useState(null);
+  const [web, setWeb] = useState([]);
+  const [error, setError] = useState('');
+  const [longest, setLongest] = useState(0);
+  const [sort, setSort] = useState('need');
 
-    // Change page
-    function paginate(pageNumber) {
-        setCurrentPage(pageNumber);
-        window.scrollTo(0, 0);
-        // Update URL with new page number
-        navigate(`/results/${value}?page=${pageNumber}`, { replace: true });
-    }
+  const inUrl = parse(value).join(',');
+  const inFridge = items.join(',');
 
-    const callApi = async() => {
-        try {
-            // Fetch user recipes first
-            const userRecipesResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/search?query=${value}`);
-            const userRecipes = userRecipesResponse.ok ? await userRecipesResponse.json() : [];
-            
-            // Transform user recipes to match API format
-            const transformedUserRecipes = userRecipes.map(recipe => ({
-                ...recipe,
-                id: recipe._id,
-                readyInMinutes: recipe.prepTime + recipe.cookTime,
-                isUserRecipe: true,
-                submittedBy: recipe.submittedBy, // Keep the full object instead of just username
-                likeCount: recipe.likeCount || 0
-            }));
-            
+  // A shared or bookmarked link fills the fridge once; after that the fridge
+  // leads and the address follows.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (inUrl) replace(parse(inUrl));
+    setReady(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (ready && inFridge !== inUrl) navigate(inFridge ? resultsPath(items) : '/', { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, inFridge]);
 
-            
-            // Fetch API recipes
-            const apiUrl = `${API_CONFIG.API_BASE_URL}/search?query=${value}&cuisine=greek&number=100&apiKey=${API_CONFIG.APP_KEY}`;
-            const apiResponse = await fetch(apiUrl);
-            const apiData = await apiResponse.json();
-            
-            // Transform API recipes to include isUserRecipe flag
-            const transformedApiRecipes = (apiData.results || []).map(recipe => ({
-                ...recipe,
-                isUserRecipe: false,
-                likeCount: 0 // Will be updated below
-            }));
+  useEffect(() => {
+    api('/recipes/approved').then(setRecipes).catch((problem) => setError(problem.message));
+  }, []);
 
-            // Get like counts for external recipes if user is logged in
-            const token = localStorage.getItem('token');
-            if (token && transformedApiRecipes.length > 0) {
-                try {
-                    const externalRecipeIds = transformedApiRecipes.map(recipe => recipe.id.toString());
-                    const likeCountsResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/like-counts`, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${token}`
-                        },
-                        body: JSON.stringify({ recipeIds: externalRecipeIds })
-                    });
+  useEffect(() => {
+    let current = true;
+    setWeb([]);
+    // Wait until someone stops editing, because each search uses Spoonacular quota.
+    const timer = setTimeout(() => {
+      searchWeb(parse(inUrl))
+        .then((list) => {
+          if (!current) return;
+          setWeb(list);
+          analytics.trackRecipeSearch(inUrl, list.length);
+        })
+        .catch((problem) => console.error('Web recipes are unavailable:', problem));
+    }, 700);
+    return () => { current = false; clearTimeout(timer); };
+  }, [inUrl]);
 
-                    if (likeCountsResponse.ok) {
-                        const likeCountsData = await likeCountsResponse.json();
-                        
-                        // Update external recipes with like counts
-                        transformedApiRecipes.forEach(recipe => {
-                            recipe.likeCount = likeCountsData.likeCounts[recipe.id] || 0;
-                        });
-                    }
-                } catch (error) {
-                    console.error('Error fetching like counts:', error);
-                    // Continue without like counts if there's an error
-                }
-            }
-            
-            // Combine recipes: user recipes first, then API recipes
-            const combinedRecipes = [...transformedUserRecipes, ...transformedApiRecipes];
-            
-            // Track search results
-            analytics.trackRecipeSearch(value, combinedRecipes.length);
-            
-            if (combinedRecipes.length < 1) {
-                setErrorMessage('Sorry, No Recipe Found. Please try a different ingredient.');
-            } else {
-                setErrorMessage(null);
-            }
-            
-            setRecipes(combinedRecipes);
-        } catch (error) {
-            console.error('Error fetching recipes:', error);
-            setErrorMessage('Error fetching recipes. Please try again.');
-        } finally {
-            setTimeout(function() {
-                setLoading(false);
-            }, 2000);
-        }
-    };
+  const fits = (recipe) => !longest || totalMinutes(recipe) <= longest;
+  const found = useMemo(() => findRecipes(recipes || [], items), [recipes, items]);
+  const house = found.filter(({ recipe }) => fits(recipe));
+  if (sort === 'time') house.sort((a, b) => totalMinutes(a.recipe) - totalMinutes(b.recipe));
+  const webFits = web.filter(fits);
 
-    useEffect(() => {
-        callApi();
-        // Store the search value in localStorage
-        localStorage.setItem('lastSearchValue', value);
-    }, [value]);
+  return (
+    <>
+      <SEO
+        title={inUrl ? `Greek recipes with ${parse(inUrl).join(', ')}` : 'Find a recipe'}
+        description={`Greek dishes you can cook with ${parse(inUrl).join(', ')}.`}
+      />
+      <section className="search-bar">
+        <div className="wrap"><FridgeInput action="Add" /></div>
+        <GreekKey />
+      </section>
 
-    function getValue() {
-        let getSearchVal = document
-            .getElementById('search-box')
-            .value;
-        setSearchValue(getSearchVal);
-    }
+      <section className="wrap section section--compact">
+        <h1 className="page-title">
+          {recipes ? `${house.length} ${house.length === 1 ? 'dish' : 'dishes'} from what you have` : 'Looking in the kitchen'}
+        </h1>
+        <p className="muted">We assume you have salt, pepper and olive oil.</p>
 
-    function refreshPage() {
-        setLoading(true);
-        navigate(`/results/${searchValue}`);
-    }
-
-    function handleKeyDown(e) {
-        if (e.key === 'Enter') {
-            let getButton = document.querySelector('.btn-search-res');
-            getButton.click();
-        }
-    }
-
-    if (loading) {
-        return (
-            <div className="loading-container">
-                <div className="lds-roller">
-                    <div></div>
-                    <div></div>
-                    <div></div>
-                    <div></div>
-                    <div></div>
-                    <div></div>
-                    <div></div>
-                    <div></div>
-                </div>
-                <p className="loading-text">Searching for delicious Greek recipes...</p>
-            </div>
-        );
-    }
-
-    return(
-        <div className="container results-wrapper">
-            <Helmet>
-                <title>Zorbas' Kitchen | Results</title>
-                <meta name="description" content="Please find your results" />
-            </Helmet>
-            <div className="row navigation-item">
-                <div className="col-lg-6 col-md-2 menu-home">
-                    <nav>
-                        <Link to="/"><button className="btn btn-menu" href="#">Home</button></Link>
-                    </nav>
-                </div>
-                <div className="col-lg-6 col-md-10 text-right menu-search">
-                    <input placeholder="Add ingredients..." type="text" id="search-box" onChange={getValue} onKeyDown={handleKeyDown}/>
-                    <button className="btn btn-search-res" onClick={refreshPage}>Search</button>
-                </div>
-            </div>
-        
-            <div className="fade-in">
-                {(() => {
-                    const userRecipes = currentPosts.filter(recipe => recipe.isUserRecipe);
-                    const apiRecipes = currentPosts.filter(recipe => !recipe.isUserRecipe);
-                    
-                    return (
-                        <>
-                            {userRecipes.length > 0 && (
-                                <div className="user-recipes-section">
-                                    <h3 className="section-title">Community Recipes</h3>
-                                    <div className="row row-eq-height-xs">
-                                        {userRecipes.map(recipe => (
-                                            <Recipe
-                                                key={recipe.id}
-                                                title={recipe.title}
-                                                image={recipe.isUserRecipe ? recipe.image : (recipe.image ? API_CONFIG.BASE_URL + recipe.image : ImagePlaceholder)}
-                                                minutes={recipe.readyInMinutes}
-                                                servings={recipe.servings}
-                                                recipeId={recipe.id}
-                                                isUserRecipe={recipe.isUserRecipe}
-                                                submittedBy={recipe.submittedBy}
-                                            />
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                            
-                            {apiRecipes.length > 0 && (
-                                <div className="api-recipes-section">
-                                    {userRecipes.length > 0 && <h3 className="section-title">More Recipes</h3>}
-                                    <div className="row row-eq-height-xs">
-                                        {apiRecipes.map(recipe => (
-                                            <Recipe
-                                                key={recipe.id}
-                                                title={recipe.title}
-                                                image={recipe.isUserRecipe ? recipe.image : (recipe.image ? API_CONFIG.BASE_URL + recipe.image : ImagePlaceholder)}
-                                                minutes={recipe.readyInMinutes}
-                                                servings={recipe.servings}
-                                                recipeId={recipe.id}
-                                                isUserRecipe={recipe.isUserRecipe}
-                                                submittedBy={recipe.submittedBy}
-                                            />
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </>
-                    );
-                })()}
-                <div className="error-message">
-                    {errorMessage}
-                </div>
-                <Pagination
-                    postsPerPage={postsPerPage}
-                    totalPosts={recipes.length}
-                    paginate={paginate}
-                    currentPage={currentPage}
-                />
-            </div>
+        <div className="filters">
+          <div role="group" aria-label="Cooking time">
+            {TIMES.map(([minutes, label]) => (
+              <button key={minutes} type="button" className="toggle" aria-pressed={longest === minutes} onClick={() => setLongest(minutes)}>{label}</button>
+            ))}
+          </div>
+          <label>Sort by
+            <select value={sort} onChange={(event) => setSort(event.target.value)}>
+              <option value="need">Fewest to buy</option>
+              <option value="time">Quickest</option>
+            </select>
+          </label>
         </div>
-    );
+
+        {error && <p className="error">{error}</p>}
+        {!recipes && !error && <Loading>Looking for dishes…</Loading>}
+        {recipes && house.length === 0 && (
+          <Notice title="Nothing on the house menu uses those" onAction={() => { setLongest(0); replace(['onion', 'lemon', 'rice']); }} action="Try onion, lemon and rice">
+            Choose a longer cooking time, or add a staple such as onion, lemon or rice.
+          </Notice>
+        )}
+        <div className="card-grid">
+          {house.map(({ recipe, match }) => <RecipeCard key={recipe._id} recipe={recipe} match={match} />)}
+        </div>
+      </section>
+
+      {webFits.length > 0 && (
+        <section className="tinted">
+          <div className="wrap section">
+            <h2>More Greek recipes from around the web</h2>
+            <p className="muted">Each one names and links to the site it came from.</p>
+            <div className="web-list">
+              {webFits.map((recipe) => (
+                <Link key={recipe.id} to={`/result-item/${recipe.id}`}>
+                  <strong>{recipe.title}</strong><span>{recipe.readyInMinutes} min</span>
+                </Link>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+    </>
+  );
 }
 
-export default RecipesResults;
+export default Results;

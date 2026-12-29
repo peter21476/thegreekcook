@@ -1,0 +1,26 @@
+:root {
+  --lemon: #ffd23f;
+  --lemon-soft: #ffe58f;
+  --navy: #0f3b64;
+  --blue: #1c5c96;
+  --sky: #e3eef7;
+  --line: #c5d5e3;
+  --line-strong: #a9c2d8;
+  --leaf: #5b7f22;
+  --muted: #3e5a75;
+  --danger: #a62b1f;
+  --radius: 10px;
+  --radius-large: 16px;
+  --font: 'Commissioner', system-ui, sans-serif;
+}
+
+$phone: 640px;
+
+// The flared cut of Commissioner, used for headings only.
+@mixin display($weight: 800) {
+  font-weight: $weight;
+  font-variation-settings: 'FLAR' 100, 'VOLM' 50;
+  letter-spacing: -0.02em;
+  line-height: 1.08;
+  text-wrap: balance;
+}

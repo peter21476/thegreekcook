@@ -1,171 +1,55 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { Helmet } from 'react-helmet';
-import { API_CONFIG } from '../config';
-import Recipe from './recipe';
+import React, { useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { api } from '../utils/api';
+import SEO from './SEO';
+import RecipeCard from './RecipeCard';
+import { Avatar, Loading, Notice } from './common';
 
-const PublicProfile = () => {
+function PublicProfile() {
   const { username } = useParams();
-  const navigate = useNavigate();
-  const [user, setUser] = useState(null);
-  const [recipes, setRecipes] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
-  const [activeTab, setActiveTab] = useState('recipes'); // 'recipes' or 'about'
 
   useEffect(() => {
-    fetchUserProfile();
+    let current = true;
+    const name = encodeURIComponent(username);
+    setProfile(null);
+    setError(null);
+    Promise.all([api(`/user/public/${name}`), api(`/recipes/user/${name}`)])
+      .then(([user, recipes]) => current && setProfile({ user, recipes }))
+      .catch((problem) => current && setError(problem));
+    return () => { current = false; };
   }, [username]);
-
-  const fetchUserProfile = async () => {
-    try {
-      setLoading(true);
-      
-      // Fetch user profile
-      const userResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/public/${username}`);
-      
-      if (!userResponse.ok) {
-        if (userResponse.status === 404) {
-          setError('User not found');
-        } else {
-          throw new Error('Failed to fetch user profile');
-        }
-        return;
-      }
-
-      const userData = await userResponse.json();
-      setUser(userData);
-
-      // Fetch user's approved recipes
-      const recipesResponse = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/user/${username}`);
-      
-      if (recipesResponse.ok) {
-        const recipesData = await recipesResponse.json();
-        setRecipes(recipesData);
-      }
-    } catch (error) {
-      setError(error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="public-profile-container">
-        <div className="loading">Loading profile...</div>
-      </div>
-    );
-  }
 
   if (error) {
     return (
-      <div className="public-profile-container">
-        <div className="error-message">
-          <h3>Profile Not Found</h3>
-          <p>{error}</p>
-          <button onClick={() => navigate('/')} className="btn btn-primary">
-            Return to Home
-          </button>
-        </div>
+      <div className="wrap section">
+        <Notice title={error.status === 404 ? 'Nobody here by that name' : "We couldn't load this profile"} to="/" action="Back to the kitchen">
+          {error.status === 404 ? 'Check the spelling, or look for them on one of their recipes.' : error.message}
+        </Notice>
       </div>
     );
   }
+  if (!profile) return <div className="wrap section"><Loading>Loading profile…</Loading></div>;
 
+  const { user, recipes } = profile;
   return (
-    <div className="public-profile-container">
-      <Helmet>
-        <title>{user?.username} | Zorbas' Kitchen</title>
-        <meta name="description" content={`View ${user?.username}'s recipes and profile on Zorbas' Kitchen`} />
-      </Helmet>
-
-      <div className="profile-header">
-        <div className="profile-avatar">
-          {user?.profilePicture ? (
-            <img src={user.profilePicture} alt={user.username} />
-          ) : (
-            <div className="profile-placeholder">
-              <span>👤</span>
-            </div>
-          )}
+    <div className="wrap section section--compact">
+      <SEO title={user.username} description={`Greek recipes by ${user.username} on Zorbas' Kitchen.`} image={user.profilePicture} />
+      <header className="profile-head">
+        <Avatar user={user} size={128} />
+        <div>
+          <h1 className="page-title">{user.username}</h1>
+          <p className="muted">Cooking here since {new Date(user.createdAt).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</p>
+          {user.about && <p>{user.about}</p>}
         </div>
-        <div className="profile-info">
-          <h1>{user?.username}</h1>
-          <p className="member-since">
-            Member since {new Date(user?.createdAt).toLocaleDateString()}
-          </p>
-          <div className="stats">
-            <div className="stat">
-              <span className="stat-number">{recipes.length}</span>
-              <span className="stat-label">Recipes</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="profile-tabs">
-        <button
-          className={`tab-button ${activeTab === 'recipes' ? 'active' : ''}`}
-          onClick={() => setActiveTab('recipes')}
-        >
-          Recipes ({recipes.length})
-        </button>
-        <button
-          className={`tab-button ${activeTab === 'about' ? 'active' : ''}`}
-          onClick={() => setActiveTab('about')}
-        >
-          About
-        </button>
-      </div>
-
-      {activeTab === 'recipes' ? (
-        <div className="recipes-section">
-          {recipes.length === 0 ? (
-            <div className="no-recipes">
-              <p>No recipes shared yet</p>
-              <p className="subtitle">This user hasn't shared any recipes yet.</p>
-            </div>
-          ) : (
-            <div className="recipes-grid">
-              {recipes.map((recipe) => (
-                <Recipe
-                  key={recipe._id}
-                  title={recipe.title}
-                  image={recipe.image}
-                  minutes={recipe.prepTime + recipe.cookTime}
-                  servings={recipe.servings}
-                  recipeId={recipe._id}
-                  isUserRecipe={true}
-                  submittedBy={user}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="about-section">
-          <div className="about-card">
-            <h3>About {user?.username}</h3>
-            {user?.about ? (
-              <div className="about-content">
-                <p>{user.about}</p>
-              </div>
-            ) : (
-              <p className="no-about">This user hasn't added an about description yet.</p>
-            )}
-            <div className="about-stats">
-              <p><strong>Recipes shared:</strong> {recipes.length}</p>
-              <p><strong>Member since:</strong> {new Date(user?.createdAt).toLocaleDateString('en-US', { 
-                year: 'numeric', 
-                month: 'long', 
-                day: 'numeric' 
-              })}</p>
-            </div>
-          </div>
-        </div>
-      )}
+      </header>
+      <h2 className="ruled">{recipes.length} {recipes.length === 1 ? 'recipe' : 'recipes'}</h2>
+      {recipes.length === 0
+        ? <p>{user.username} hasn't shared a recipe yet.</p>
+        : <div className="card-grid">{recipes.map((recipe) => <RecipeCard key={recipe._id} recipe={recipe} />)}</div>}
     </div>
   );
-};
+}
 
 export default PublicProfile;

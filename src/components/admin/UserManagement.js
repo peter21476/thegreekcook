@@ -1,211 +1,131 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
-import { API_CONFIG } from '../../config';
-import { Helmet } from 'react-helmet';
+import { api } from '../../utils/api';
+import { looksAutomated } from '../../utils/accounts';
+import AdminLayout from './AdminLayout';
+import { Avatar, Loading } from '../common';
+
+const PAGE = 50;
+const FILTERS = [['all', 'Everyone'], ['automated', 'Looks automated'], ['people', 'People']];
+const SORTS = {
+  newest: ['Newest first', (a, b) => new Date(b.createdAt) - new Date(a.createdAt)],
+  oldest: ['Oldest first', (a, b) => new Date(a.createdAt) - new Date(b.createdAt)],
+  name: ['Username', (a, b) => a.username.localeCompare(b.username)],
+};
+
+const formatDate = (date) => new Date(date).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
 
 function UserManagement() {
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [sortBy, setSortBy] = useState('createdAt');
-  const [sortOrder, setSortOrder] = useState('desc');
+  const [users, setUsers] = useState(null);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [sort, setSort] = useState('newest');
+  const [selected, setSelected] = useState(new Set());
+  const [limit, setLimit] = useState(PAGE);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    fetchUsers();
+    api('/user/all')
+      .then((list) => setUsers(list.map((user) => ({ ...user, automated: looksAutomated(user) }))))
+      .catch((problem) => setError(problem.message));
   }, []);
 
-  const fetchUsers = async () => {
+  const automated = useMemo(() => (users || []).filter((user) => user.automated), [users]);
+  const shown = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return (users || [])
+      .filter((user) => filter === 'all' || user.automated === (filter === 'automated'))
+      .filter((user) => `${user.username} ${user.email}`.toLowerCase().includes(term))
+      .sort(SORTS[sort][1]);
+  }, [users, search, filter, sort]);
+
+  const choose = (nextFilter, ids = []) => {
+    setFilter(nextFilter);
+    setSelected(new Set(ids));
+    setLimit(PAGE);
+  };
+  const toggle = (id) => {
+    const next = new Set(selected);
+    if (!next.delete(id)) next.add(id);
+    setSelected(next);
+  };
+  const selectable = shown.filter((user) => !user.isAdmin).map((user) => user.id);
+  const allSelected = selectable.length > 0 && selectable.every((id) => selected.has(id));
+
+  const handleDelete = async () => {
+    const ids = [...selected];
+    const label = `${ids.length} ${ids.length === 1 ? 'account' : 'accounts'}`;
+    if (!window.confirm(`Delete ${label}? Their saved recipes and likes go too. This can't be undone.`)) return;
+    setBusy(true);
     try {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        toast.error('Please log in to access this page');
-        return;
-      }
-
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/user/all`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-
-      if (!response.ok) {
-        if (response.status === 403) {
-          toast.error('Access denied. Admin privileges required.');
-        } else {
-          throw new Error('Failed to fetch users');
-        }
-        return;
-      }
-
-      const data = await response.json();
-      setUsers(data);
-    } catch (error) {
-      toast.error(error.message);
+      const { deleted } = await api('/admin/users', { method: 'DELETE', body: { ids } });
+      const kept = ids.length - deleted.length;
+      setUsers((list) => list.filter((user) => !deleted.includes(user.id)));
+      choose('all');
+      toast.success(`${deleted.length} deleted.${kept ? ` ${kept} kept, because they have submitted recipes.` : ''}`);
+    } catch (problem) {
+      toast.error(problem.message);
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
-  const filteredAndSortedUsers = users
-    .filter(user => 
-      user.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      user.email.toLowerCase().includes(searchTerm.toLowerCase())
-    )
-    .sort((a, b) => {
-      let aValue = a[sortBy];
-      let bValue = b[sortBy];
-      
-      if (sortBy === 'createdAt') {
-        aValue = new Date(aValue);
-        bValue = new Date(bValue);
-      }
-      
-      if (sortOrder === 'asc') {
-        return aValue > bValue ? 1 : -1;
-      } else {
-        return aValue < bValue ? 1 : -1;
-      }
-    });
-
-  const formatDate = (dateString) => {
-    return new Date(dateString).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
-
-  if (loading) {
-    return (
-      <div className="loading-container">
-        <div className="lds-roller">
-          <div></div><div></div><div></div><div></div>
-          <div></div><div></div><div></div><div></div>
-        </div>
-      </div>
-    );
-  }
+  const admins = (users || []).filter((user) => user.isAdmin).length;
 
   return (
-    <div className="user-management-container">
-      <Helmet>
-        <title>User Management | Zorbas' Kitchen</title>
-        <meta name="description" content="Manage registered users" />
-      </Helmet>
-
-      <div className="container">
-        <h2>User Management</h2>
-        <p className="subtitle">Manage all registered users in the system</p>
-        
-        <div className="controls-section">
-          <div className="search-control">
-            <input
-              type="text"
-              placeholder="Search users by username or email..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="form-control"
-            />
-          </div>
-          
-          <div className="sort-controls">
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              className="form-control"
-            >
-              <option value="createdAt">Registration Date</option>
-              <option value="username">Username</option>
-              <option value="email">Email</option>
-              <option value="isAdmin">Admin Status</option>
-            </select>
-            
-            <select
-              value={sortOrder}
-              onChange={(e) => setSortOrder(e.target.value)}
-              className="form-control"
-            >
-              <option value="desc">Descending</option>
-              <option value="asc">Ascending</option>
+    <AdminLayout title="People" text={users ? `${users.length} accounts, ${admins} ${admins === 1 ? 'administrator' : 'administrators'}` : ''}>
+      {error && <p className="error">{error}</p>}
+      {!users && !error && <Loading>Loading accounts…</Loading>}
+      {users && (
+        <>
+          {automated.length > 0 && filter !== 'automated' && (
+            <div className="alert">
+              <div>
+                <h2>{automated.length} {automated.length === 1 ? 'account looks' : 'accounts look'} automated</h2>
+                <p>Scrambled usernames with no picture and no introduction. Check the list before you delete any.</p>
+              </div>
+              <button type="button" className="button" onClick={() => choose('automated', automated.map((user) => user.id))}>Review them</button>
+            </div>
+          )}
+          <div className="people-tools">
+            <input type="search" aria-label="Search people" placeholder="Search by username or email" value={search} onChange={(event) => { setSearch(event.target.value); setSelected(new Set()); }} />
+            {FILTERS.map(([id, label]) => <button key={id} type="button" className="toggle" aria-pressed={filter === id} onClick={() => choose(id)}>{label}</button>)}
+            <select aria-label="Sort people" value={sort} onChange={(event) => setSort(event.target.value)}>
+              {Object.entries(SORTS).map(([id, [label]]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </div>
-        </div>
-
-        <div className="stats-section">
-          <div className="stat-card">
-            <h3>Total Users</h3>
-            <p>{users.length}</p>
+          <div className="people-count">
+            <span aria-live="polite">{selected.size ? `${selected.size} selected` : `${shown.length} shown`}</span>
+            {selected.size > 0 && <button type="button" className="button button--danger" onClick={handleDelete} disabled={busy}>{busy ? 'Deleting…' : 'Delete selected'}</button>}
           </div>
-          <div className="stat-card">
-            <h3>Admins</h3>
-            <p>{users.filter(user => user.isAdmin).length}</p>
-          </div>
-          <div className="stat-card">
-            <h3>Regular Users</h3>
-            <p>{users.filter(user => !user.isAdmin).length}</p>
-          </div>
-        </div>
-
-        {filteredAndSortedUsers.length === 0 ? (
-          <p className="no-users">No users found matching your search criteria</p>
-        ) : (
-          <div className="users-table-container">
-            <table className="users-table">
-              <thead>
-                <tr>
-                  <th>User</th>
-                  <th>Email</th>
-                  <th>Role</th>
-                  <th>About</th>
-                  <th>Registered</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredAndSortedUsers.map(user => (
-                  <tr key={user._id} className={user.isAdmin ? 'admin-row' : ''}>
-                    <td className="user-info">
-                      <div className="user-avatar">
-                        {user.profilePicture ? (
-                          <img src={user.profilePicture} alt={user.username} />
-                        ) : (
-                          <div className="avatar-placeholder">
-                            {user.username.charAt(0).toUpperCase()}
-                          </div>
-                        )}
-                      </div>
-                      <div className="user-details">
-                        <strong>{user.username}</strong>
-                        {user.isAdmin && <span className="admin-badge">Admin</span>}
-                      </div>
-                    </td>
-                    <td>{user.email}</td>
-                    <td>
-                      <span className={`role-badge ${user.isAdmin ? 'admin' : 'user'}`}>
-                        {user.isAdmin ? 'Admin' : 'User'}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="about-text">
-                        {user.about ? (
-                          user.about.length > 50 ? 
-                            `${user.about.substring(0, 50)}...` : 
-                            user.about
-                        ) : (
-                          <span className="no-about">No description</span>
-                        )}
-                      </div>
-                    </td>
-                    <td>{formatDate(user.createdAt)}</td>
+          {shown.length === 0 ? <p>No accounts match.</p> : (
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col"><input type="checkbox" aria-label="Select everyone listed" checked={allSelected} onChange={() => setSelected(new Set(allSelected ? [] : selectable))} /></th>
+                    <th scope="col">Username</th><th scope="col">Email</th><th scope="col">Joined</th><th scope="col">Account</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    </div>
+                </thead>
+                <tbody>
+                  {shown.slice(0, limit).map((user) => (
+                    <tr key={user.id}>
+                      <td><input type="checkbox" aria-label={`Select ${user.username}`} checked={selected.has(user.id)} disabled={user.isAdmin} onChange={() => toggle(user.id)} /></td>
+                      <th scope="row"><span className="person"><Avatar user={user} size={32} />{user.username}</span></th>
+                      <td>{user.email}</td>
+                      <td>{formatDate(user.createdAt)}</td>
+                      <td><span className={`tag ${user.automated ? 'tag--warn' : ''}`}>{user.isAdmin ? 'Administrator' : user.automated ? 'Looks automated' : 'Member'}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {shown.length > limit && <button type="button" className="button button--outline" onClick={() => setLimit(limit + PAGE)}>Show more</button>}
+        </>
+      )}
+    </AdminLayout>
   );
 }
 
