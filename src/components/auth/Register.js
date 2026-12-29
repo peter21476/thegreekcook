@@ -1,182 +1,58 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
-import 'react-toastify/dist/ReactToastify.css';
-import './Auth.scss';
-import { API_CONFIG } from '../../config';
+import { useAuth } from '../../context/AuthContext';
+import { api } from '../../utils/api';
 import analytics from '../../utils/analytics';
+import AuthLayout from './AuthLayout';
+import { Field, PasswordField } from '../common';
 
-const Register = () => {
+const explain = ({ data, message }) => {
+  if (data?.field) return `That ${data.field} is already taken. Try another, or log in.`;
+  if (data?.errors) return `Check your ${[...new Set(data.errors.map(({ path }) => path))].join(' and ')}, then try again.`;
+  return message;
+};
+
+function Register() {
   const navigate = useNavigate();
-  const [formData, setFormData] = useState({
-    username: '',
-    email: '',
-    password: '',
-    confirmPassword: ''
-  });
+  const { login } = useAuth();
+  const [form, setForm] = useState({ username: '', email: '', password: '' });
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [success, setSuccess] = useState(false);
+  const [busy, setBusy] = useState(false);
 
-  const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value
-    });
-    setError(''); // Clear error when user types
+  const handleChange = (event) => {
+    setForm({ ...form, [event.target.name]: event.target.value });
+    setError('');
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-
-    if (formData.password !== formData.confirmPassword) {
-      setError('Passwords do not match');
-      setLoading(false);
-      return;
-    }
-
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setBusy(true);
     try {
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/auth/register`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          username: formData.username,
-          email: formData.email,
-          password: formData.password,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        setSuccess(true);
-        // Track successful registration
-        analytics.trackUserRegistration('email');
-        toast.success('Registration successful! Welcome to Zorba\'s Kitchen!', {
-          position: "top-center",
-          autoClose: 3000,
-          hideProgressBar: false,
-          closeOnClick: true,
-          pauseOnHover: true,
-          draggable: true,
-        });
-        // Wait for 2 seconds to show the success message before redirecting
-        setTimeout(() => {
-          navigate('/login');
-        }, 2000);
-      } else {
-        if (data.field) {
-          setError(`${data.message} (${data.field})`);
-        } else if (data.errors) {
-          setError(data.errors.map(err => err.msg).join(', '));
-        } else {
-          setError(data.message || 'Registration failed');
-        }
-        toast.error('Registration failed. Please try again.', {
-          position: "top-center",
-          autoClose: 3000,
-          hideProgressBar: false,
-          closeOnClick: true,
-          pauseOnHover: true,
-          draggable: true,
-        });
-      }
-    } catch (err) {
-      console.error('Registration error:', err);
-      setError('Network error. Please check your connection and try again.');
-      toast.error('Network error. Please check your connection and try again.', {
-        position: "top-center",
-        autoClose: 3000,
-        hideProgressBar: false,
-        closeOnClick: true,
-        pauseOnHover: true,
-        draggable: true,
-      });
-    } finally {
-      setLoading(false);
+      await api('/auth/register', { method: 'POST', body: form });
+      analytics.trackUserRegistration('email');
+      await login({ email: form.email, password: form.password });
+      toast.success('Your account is ready. Welcome!');
+      navigate('/profile');
+    } catch (problem) {
+      setError(explain(problem));
+      setBusy(false);
     }
   };
 
   return (
-    <div className="auth-container">
-      <h2>Register</h2>
-      {error && <div className="error-message">{error}</div>}
-      {success && (
-        <div className="success-message">
-          Registration successful! Redirecting to login...
-        </div>
-      )}
-      <form onSubmit={handleSubmit} className="auth-form">
-        <div className="form-group">
-          <label htmlFor="username">Username</label>
-          <input
-            type="text"
-            id="username"
-            name="username"
-            value={formData.username}
-            onChange={handleChange}
-            required
-            minLength={3}
-            disabled={loading || success}
-          />
-        </div>
-        <div className="form-group">
-          <label htmlFor="email">Email</label>
-          <input
-            type="email"
-            id="email"
-            name="email"
-            value={formData.email}
-            onChange={handleChange}
-            required
-            disabled={loading || success}
-          />
-        </div>
-        <div className="form-group">
-          <label htmlFor="password">Password</label>
-          <input
-            type="password"
-            id="password"
-            name="password"
-            value={formData.password}
-            onChange={handleChange}
-            required
-            minLength={6}
-            disabled={loading || success}
-          />
-        </div>
-        <div className="form-group">
-          <label htmlFor="confirmPassword">Confirm Password</label>
-          <input
-            type="password"
-            id="confirmPassword"
-            name="confirmPassword"
-            value={formData.confirmPassword}
-            onChange={handleChange}
-            required
-            minLength={6}
-            disabled={loading || success}
-          />
-        </div>
-        <button 
-          type="submit" 
-          className="auth-button"
-          disabled={loading || success}
-        >
-          {loading ? 'Registering...' : success ? 'Success!' : 'Register'}
-        </button>
+    <AuthLayout page="Create account" title="Pull up a chair" text="An account keeps your favorite recipes in one place and lets you share your own.">
+      <h2>Create your account</h2>
+      <form onSubmit={handleSubmit}>
+        <Field id="username" label="Username" hint="Shown next to recipes you share." autoComplete="username" value={form.username} onChange={handleChange} minLength={3} required />
+        <Field id="email" label="Email" type="email" autoComplete="email" value={form.email} onChange={handleChange} required />
+        <PasswordField hint="At least 6 characters." autoComplete="new-password" value={form.password} onChange={handleChange} minLength={6} />
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit" className="button button--wide" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>
       </form>
-      <div className="auth-form-links">
-        <p>
-          Already have an account? <Link to="/login">Login here</Link>
-        </p>
-      </div>
-    </div>
+      <p>Already have an account? <Link to="/login">Log in</Link></p>
+    </AuthLayout>
   );
-};
+}
 
-export default Register; 
+export default Register;

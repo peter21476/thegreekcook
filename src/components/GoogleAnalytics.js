@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import analytics from '../utils/analytics';
 
@@ -44,7 +44,7 @@ const GoogleAnalytics = () => {
         if (pathname.startsWith('/result-item/')) {
           // Extract recipe ID from URL for more specific tracking
           const recipeId = pathname.split('/result-item/')[1];
-          return `Recipe Details (ID: ${recipeId}) | Zorbas\' Kitchen`;
+          return `Recipe Details (ID: ${recipeId}) | Zorbas' Kitchen`;
         }
         if (pathname.startsWith('/profile/')) {
           return 'User Profile | Zorbas\' Kitchen';

@@ -1,202 +1,80 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
-import { API_CONFIG } from '../../config';
-import { Helmet } from 'react-helmet';
+import { api } from '../../utils/api';
+import { fixLineBreaks, splitTitle, totalMinutes } from '../../utils/recipes';
+import AdminLayout from './AdminLayout';
+import { Field, Loading, Notice, Photo } from '../common';
 
-function RecipeApproval() {
-  const [recipes, setRecipes] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [rejectionReason, setRejectionReason] = useState('');
-  const [selectedRecipe, setSelectedRecipe] = useState(null);
+function Submission({ recipe, onDone }) {
+  const [declining, setDeclining] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const { name, subtitle } = splitTitle(recipe.title);
 
-  useEffect(() => {
-    fetchPendingRecipes();
-  }, []);
-
-  const fetchPendingRecipes = async () => {
+  const send = async (path, body, message) => {
+    setBusy(true);
     try {
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/pending`, {
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`
-        }
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch pending recipes');
-      }
-
-      const data = await response.json();
-      setRecipes(data);
+      await api(`/recipes/${path}/${recipe._id}`, { method: 'PUT', body });
+      toast.success(message);
+      onDone(recipe._id);
     } catch (error) {
       toast.error(error.message);
-    } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
-
-  const handleApprove = async (recipeId) => {
-    try {
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/approve/${recipeId}`, {
-        method: 'PUT',
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`
-        }
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to approve recipe');
-      }
-
-      toast.success('Recipe approved successfully');
-      fetchPendingRecipes();
-    } catch (error) {
-      toast.error(error.message);
-    }
-  };
-
-  const handleReject = async (recipeId) => {
-    if (!rejectionReason.trim()) {
-      toast.error('Please provide a reason for rejection');
-      return;
-    }
-
-    try {
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/recipes/reject/${recipeId}`, {
-        method: 'PUT',
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ rejectionReason })
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to reject recipe');
-      }
-
-      toast.success('Recipe rejected successfully');
-      setRejectionReason('');
-      setSelectedRecipe(null);
-      fetchPendingRecipes();
-    } catch (error) {
-      toast.error(error.message);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="loading-container">
-        <div className="lds-roller">
-          <div></div><div></div><div></div><div></div>
-          <div></div><div></div><div></div><div></div>
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <div className="recipe-approval-container">
-      <Helmet>
-        <title>Recipe Approval | Zorbas' Kitchen</title>
-        <meta name="description" content="Approve or reject submitted recipes" />
-      </Helmet>
-
-      <div className="container">
-        <h2>Pending Recipe Submissions</h2>
-        
-        {recipes.length === 0 ? (
-          <p className="no-recipes">No pending recipes to review</p>
-        ) : (
-          <div className="recipes-grid">
-            {recipes.map(recipe => (
-              <div key={recipe._id} className="recipe-card">
-                <img src={recipe.image} alt={recipe.title} className="recipe-image" />
-                <div className="recipe-content">
-                  <h3>{recipe.title}</h3>
-                  <p className="submitted-by">Submitted by: {recipe.submittedBy.username}</p>
-                  <p className="description">{recipe.description}</p>
-                  
-                  <div className="recipe-details">
-                    <p><strong>Servings:</strong> {recipe.servings}</p>
-                    <p><strong>Prep Time:</strong> {recipe.prepTime} minutes</p>
-                    <p><strong>Cook Time:</strong> {recipe.cookTime} minutes</p>
-                  </div>
-
-                  <div className="ingredients">
-                    <h4>Ingredients:</h4>
-                    <ul>
-                      {recipe.ingredients.map((ingredient, index) => (
-                        <li key={index}>
-                          {ingredient.amount} {ingredient.name}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="instructions">
-                    <h4>Instructions:</h4>
-                    <ol>
-                      {recipe.instructions.map((instruction, index) => (
-                        <li key={index}>{instruction.description}</li>
-                      ))}
-                    </ol>
-                  </div>
-
-                  <div className="approval-actions">
-                    <button
-                      onClick={() => handleApprove(recipe._id)}
-                      className="btn btn-success"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      onClick={() => setSelectedRecipe(recipe)}
-                      className="btn btn-danger"
-                    >
-                      Reject
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {selectedRecipe && (
-          <div className="rejection-modal">
-            <div className="modal-content">
-              <h3>Reject Recipe</h3>
-              <p>Please provide a reason for rejecting this recipe:</p>
-              <textarea
-                value={rejectionReason}
-                onChange={(e) => setRejectionReason(e.target.value)}
-                placeholder="Enter rejection reason..."
-                rows="4"
-                className="form-control"
-              />
-              <div className="modal-actions">
-                <button
-                  onClick={() => handleReject(selectedRecipe._id)}
-                  className="btn btn-danger"
-                >
-                  Confirm Rejection
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedRecipe(null);
-                    setRejectionReason('');
-                  }}
-                  className="btn btn-secondary"
-                >
-                  Cancel
-                </button>
-              </div>
+    <article className="submission">
+      <Photo src={recipe.image} alt={name} />
+      <div>
+        <h2>{name}</h2>
+        <p className="muted">{subtitle && `${subtitle}. `}{totalMinutes(recipe)} min, serves {recipe.servings}. From {recipe.submittedBy?.username}.</p>
+        <p>{fixLineBreaks(recipe.description)}</p>
+        <h3>Ingredients</h3>
+        <ul>{recipe.ingredients.map((item) => <li key={item.id}>{item.amount} {item.name}</li>)}</ul>
+        <h3>Method</h3>
+        <ol>{recipe.instructions.map((step) => <li key={step.id}>{fixLineBreaks(step.description)}</li>)}</ol>
+      </div>
+      <div className="submission__actions">
+        {declining ? (
+          <form onSubmit={(event) => { event.preventDefault(); send('reject', { rejectionReason: reason.trim() }, `${name} was not published.`); }}>
+            <Field id={`reason-${recipe._id}`} label="Why isn't it ready?" hint="The cook sees this on their profile, and can edit the recipe.">
+              <textarea id={`reason-${recipe._id}`} rows="3" value={reason} onChange={(event) => setReason(event.target.value)} required />
+            </Field>
+            <div className="actions">
+              <button type="submit" className="button" disabled={busy || !reason.trim()}>Decline recipe</button>
+              <button type="button" className="button button--outline" onClick={() => setDeclining(false)}>Go back</button>
             </div>
+          </form>
+        ) : (
+          <div className="actions">
+            <button type="button" className="button" disabled={busy} onClick={() => send('approve', undefined, `${name} is published.`)}>Publish</button>
+            <button type="button" className="button button--outline" disabled={busy} onClick={() => setDeclining(true)}>Decline</button>
           </div>
         )}
       </div>
-    </div>
+    </article>
   );
 }
 
-export default RecipeApproval; 
+function RecipeApproval() {
+  const [recipes, setRecipes] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api('/recipes/pending').then(setRecipes).catch((problem) => setError(problem.message));
+  }, []);
+
+  return (
+    <AdminLayout title="Recipe approval" text={recipes?.length ? `${recipes.length} waiting` : ''}>
+      {error && <p className="error">{error}</p>}
+      {!recipes && !error && <Loading>Loading submissions…</Loading>}
+      {recipes?.length === 0 && <Notice title="Nothing is waiting">New submissions appear here before they go on the site.</Notice>}
+      {recipes?.map((recipe) => (
+        <Submission key={recipe._id} recipe={recipe} onDone={(id) => setRecipes((list) => list.filter((other) => other._id !== id))} />
+      ))}
+    </AdminLayout>
+  );
+}
+
+export default RecipeApproval;

@@ -1,84 +1,53 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import './Auth.scss';
-import { API_CONFIG } from '../../config';
+import { useAuth } from '../../context/AuthContext';
+import { api } from '../../utils/api';
+import AuthLayout from './AuthLayout';
+import { Field } from '../common';
 
-const ForgotPassword = () => {
-  const [email, setEmail] = useState('');
-  const [message, setMessage] = useState('');
+function ForgotPassword() {
+  const { user } = useAuth();
+  const [email, setEmail] = useState(user?.email || '');
+  const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const handleSubmit = async (event) => {
+    event.preventDefault();
     setError('');
-    setMessage('');
-    setLoading(true);
-
+    setBusy(true);
     try {
-      const response = await fetch(`${API_CONFIG.BACKEND_URL}/api/auth/forgot-password`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ email }),
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        setMessage(data.message);
-        setEmail('');
-      } else {
-        setError(data.message || 'An error occurred. Please try again.');
-      }
-    } catch (err) {
-      console.error('Forgot password error:', err);
-      setError('An error occurred. Please try again.');
+      await api('/auth/forgot-password', { method: 'POST', body: { email } });
+      setSent(true);
+    } catch (problem) {
+      setError(problem.message);
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
   return (
-    <div className="auth-container">
-      <h2>Forgot Password</h2>
-      {error && <div className="error-message">{error}</div>}
-      {message && <div className="success-message">{message}</div>}
-      
-      <form onSubmit={handleSubmit} className="auth-form">
-        <div className="form-group">
-          <label htmlFor="email">Email Address</label>
-          <input
-            type="email"
-            id="email"
-            name="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            disabled={loading}
-            placeholder="Enter your email address"
-          />
-        </div>
-        <button 
-          type="submit" 
-          className="auth-button"
-          disabled={loading}
-        >
-          {loading ? 'Sending...' : 'Send Reset Link'}
-        </button>
-      </form>
-      
-      <div className="auth-form-links">
-        <p>
-          <Link to="/login">Back to Login</Link>
-        </p>
-        <p>
-          Don't have an account? <Link to="/register">Register here</Link>
-        </p>
-      </div>
-    </div>
+    <AuthLayout page="Reset password" title="It happens to every cook" text="A new password takes a minute.">
+      {sent ? (
+        <>
+          <h2>Check your email</h2>
+          <p>If {email} has an account, a reset link is on its way. It works for one hour.</p>
+          <button type="button" className="button button--outline" onClick={() => setSent(false)}>Use another email</button>
+        </>
+      ) : (
+        <>
+          <h2>Reset your password</h2>
+          <p>Enter your email and we'll send you a link to choose a new one.</p>
+          <form onSubmit={handleSubmit}>
+            <Field id="email" label="Email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+            {error && <p className="error" role="alert">{error}</p>}
+            <button type="submit" className="button button--wide" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
+          </form>
+        </>
+      )}
+      <p><Link to="/login">Back to log in</Link></p>
+    </AuthLayout>
   );
-};
+}
 
 export default ForgotPassword;

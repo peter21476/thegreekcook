@@ -7,7 +7,8 @@ const recipeRoutes = require('./routes/recipe');
 const uploadRoutes = require('./routes/upload');
 const adminRoutes = require('./routes/admin');
 const path = require('path');
-const { sequelize } = require('./models');
+const { sequelize, Recipe } = require('./models');
+const { getBaseUrl } = require('./utils/urlUtils');
 
 const app = express();
 
@@ -36,6 +37,26 @@ app.use('/api/user', userRoutes);
 app.use('/api/recipes', recipeRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/admin', adminRoutes);
+
+// The sitemap is written on request, so every published recipe is always in it
+app.get('/sitemap.xml', async (req, res, next) => {
+  try {
+    const recipes = await Recipe.findAll({ where: { status: 'approved' }, attributes: ['id', 'updatedAt'], order: [['approvedAt', 'DESC']] });
+    const baseUrl = getBaseUrl(req);
+    const pages = [
+      { path: '/' },
+      { path: '/submit-recipe' },
+      ...recipes.map(({ id, updatedAt }) => ({ path: `/result-item/${id}`, updatedAt }))
+    ];
+    const urls = pages.map(({ path: page, updatedAt }) =>
+      `  <url><loc>${baseUrl}${page}</loc>${updatedAt ? `<lastmod>${updatedAt.toISOString()}</lastmod>` : ''}</url>`);
+    res.type('application/xml').send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`
+    );
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Serve static files from the React build directory
 app.use(express.static(path.join(__dirname, '../../build')));

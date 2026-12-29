@@ -1,0 +1,8 @@
+// A printed recipe is just the recipe.
+@media print {
+  .site-header, .site-footer, .greek-key, .no-print, .stepper button, .Toastify { display: none !important; }
+  .recipe-top, .ingredients { background: none; }
+  .ingredients { padding: 0; }
+  .recipe-top .photo { max-width: 260px; }
+  body { font-size: 12pt; }
+}
